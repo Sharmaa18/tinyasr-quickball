@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val requestedAbis = (project.findProperty("tinyasrAbis") as String?)
+    ?.split(",")
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+    ?: listOf("arm64-v8a")
+
 android {
     namespace = "com.tinyasr.quickball"
     compileSdk = 35
@@ -15,7 +21,7 @@ android {
         versionName = "1.0.1"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += requestedAbis
         }
 
         externalNativeBuild {

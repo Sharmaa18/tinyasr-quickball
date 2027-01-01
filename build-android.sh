@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds dkaraush/tinyasr for Android (arm64-v8a + armeabi-v7a) and compiles the universal Quick Ball APK.
+# Builds dkaraush/tinyasr for Android (arm64-v8a, plus armeabi-v7a when supported)
+# and compiles the Quick Ball release APK (v1+v2+v3 signed, non-debuggable).
 #
 # Usage:
-#   ./build-android.sh                  # build universal APK (downloads EN + HI models inside app on first run)
+#   ./build-android.sh                  # build APK (downloads EN + HI models inside app on first run)
 #   ./build-android.sh --bundle-models  # bundle EN + HI + VAD + tinypar into APK (100% offline)
 #   ./build-android.sh --install        # also install APK to connected phone via adb
 
@@ -22,7 +23,7 @@ for arg in "$@"; do
         --bundle-models) BUNDLE_MODELS=1 ;;
         --install) DO_INSTALL=1 ;;
         -h|--help)
-            sed -n '3,9p' "$0"
+            sed -n '3,10p' "$0"
             exit 0
             ;;
         *)
@@ -52,8 +53,6 @@ if [[ -z "$NDK_DIR" && -d "${ANDROID_SDK}/ndk" ]]; then
 fi
 if [[ -z "$NDK_DIR" || ! -d "$NDK_DIR" ]]; then
     echo "Android NDK not found under ${ANDROID_SDK}/ndk." >&2
-    echo "Install it via Android Studio SDK Manager or:" >&2
-    echo "  sdkmanager \"ndk;27.2.12479018\" \"cmake;3.22.1\" \"platforms;android-35\" \"build-tools;35.0.0\"" >&2
     exit 1
 fi
 
@@ -87,34 +86,40 @@ else
     git -C "$TINYASR_DIR" pull --ff-only || true
 fi
 
-echo "==> Ensuring Rust Android targets (arm64-v8a + armeabi-v7a)"
-rustup target add aarch64-linux-android armv7-linux-androideabi
+echo "==> Ensuring Rust target aarch64-linux-android"
+rustup target add aarch64-linux-android
 
 echo "==> Building libtinyasr.a for arm64-v8a (API ${MIN_API})"
 export CC_aarch64_linux_android="${NDK_BIN}/aarch64-linux-android${MIN_API}-clang"
 export AR_aarch64_linux_android="${NDK_BIN}/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_BIN}/aarch64-linux-android${MIN_API}-clang"
-(
-    cd "$TINYASR_DIR"
-    cargo build --release --features c-api --target aarch64-linux-android
-)
+if ! (cd "$TINYASR_DIR" && cargo build --release --features c-api --target aarch64-linux-android 2>&1 | tee /tmp/cargo_arm64.log); then
+    echo "::error::arm64 cargo failed: $(tail -n 15 /tmp/cargo_arm64.log | tr '\n' ' ')"
+    exit 1
+fi
 
-echo "==> Building libtinyasr.a for armeabi-v7a (API ${MIN_API})"
-export CC_armv7_linux_androideabi="${NDK_BIN}/armv7a-linux-androideabi${MIN_API}-clang"
-export AR_armv7_linux_androideabi="${NDK_BIN}/llvm-ar"
-export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="${NDK_BIN}/armv7a-linux-androideabi${MIN_API}-clang"
-(
-    cd "$TINYASR_DIR"
-    cargo build --release --features c-api --target armv7-linux-androideabi
-)
-
-echo "==> Staging libtinyasr.a (arm64-v8a + armeabi-v7a) and headers"
-mkdir -p "${THIRD_PARTY_DIR}/lib/arm64-v8a" "${THIRD_PARTY_DIR}/lib/armeabi-v7a" "${THIRD_PARTY_DIR}/include"
+BUILT_ABIS="arm64-v8a"
+mkdir -p "${THIRD_PARTY_DIR}/lib/arm64-v8a" "${THIRD_PARTY_DIR}/include"
 cp -f "${TINYASR_DIR}/target/aarch64-linux-android/release/libtinyasr.a" "${THIRD_PARTY_DIR}/lib/arm64-v8a/libtinyasr.a"
-cp -f "${TINYASR_DIR}/target/armv7-linux-androideabi/release/libtinyasr.a" "${THIRD_PARTY_DIR}/lib/armeabi-v7a/libtinyasr.a"
 cp -f "${TINYASR_DIR}/include/tinyasr.h" "${THIRD_PARTY_DIR}/include/tinyasr.h"
 if [[ -f "${TINYASR_DIR}/include/tinylid.h" ]]; then
     cp -f "${TINYASR_DIR}/include/tinylid.h" "${THIRD_PARTY_DIR}/include/tinylid.h"
+fi
+
+# Attempt 32-bit ARM build for broader device compatibility (gracefully skip if upstream fails on armv7)
+echo "==> Attempting libtinyasr.a for armeabi-v7a (API ${MIN_API})"
+if rustup target add armv7-linux-androideabi; then
+    export CC_armv7_linux_androideabi="${NDK_BIN}/armv7a-linux-androideabi${MIN_API}-clang"
+    export AR_armv7_linux_androideabi="${NDK_BIN}/llvm-ar"
+    export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="${NDK_BIN}/armv7a-linux-androideabi${MIN_API}-clang"
+    if (cd "$TINYASR_DIR" && cargo build --release --features c-api --target armv7-linux-androideabi 2>&1 | tee /tmp/cargo_armv7.log); then
+        mkdir -p "${THIRD_PARTY_DIR}/lib/armeabi-v7a"
+        cp -f "${TINYASR_DIR}/target/armv7-linux-androideabi/release/libtinyasr.a" "${THIRD_PARTY_DIR}/lib/armeabi-v7a/libtinyasr.a"
+        BUILT_ABIS="arm64-v8a,armeabi-v7a"
+        echo "::notice::Built armeabi-v7a successfully — shipping universal ARM32+ARM64 APK"
+    else
+        echo "::warning::armeabi-v7a skipped: $(tail -n 8 /tmp/cargo_armv7.log | tr '\n' ' ')"
+    fi
 fi
 
 if [[ "$BUNDLE_MODELS" -eq 1 ]]; then
@@ -136,22 +141,20 @@ if [[ ! -f "${SCRIPT_DIR}/local.properties" ]]; then
     echo "sdk.dir=${ANDROID_SDK}" > "${SCRIPT_DIR}/local.properties"
 fi
 
-echo "==> Building universal Android release APK (v1+v2+v3 signed, non-debuggable)"
+echo "==> Building Android release APK (ABIs: ${BUILT_ABIS}, v1+v2+v3 signed, non-debuggable)"
+GRADLE_CMD="gradle"
 if [[ -x "${SCRIPT_DIR}/gradlew" ]]; then
-    (cd "$SCRIPT_DIR" && ./gradlew assembleRelease)
-elif command -v gradle >/dev/null 2>&1; then
-    (cd "$SCRIPT_DIR" && gradle assembleRelease)
-else
-    echo "Neither ./gradlew nor global 'gradle' found. Open ${SCRIPT_DIR} in Android Studio and click Build." >&2
+    GRADLE_CMD="./gradlew"
+elif ! command -v gradle >/dev/null 2>&1; then
+    echo "Neither ./gradlew nor global 'gradle' found." >&2
     exit 1
 fi
 
+(cd "$SCRIPT_DIR" && "$GRADLE_CMD" assembleRelease -PtinyasrAbis="${BUILT_ABIS}")
+
 APK_PATH="${SCRIPT_DIR}/app/build/outputs/apk/release/app-release.apk"
 echo "==> Done! APK: ${APK_PATH}"
-
-if [[ -x "${ANDROID_SDK}/build-tools/35.0.0/apksigner" ]]; then
-    "${ANDROID_SDK}/build-tools/35.0.0/apksigner" verify --verbose "$APK_PATH" || true
-fi
+echo "${BUILT_ABIS}" > "${SCRIPT_DIR}/.built_abis"
 
 if [[ "$DO_INSTALL" -eq 1 ]]; then
     if command -v adb >/dev/null 2>&1; then
