@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds dkaraush/tinyasr for Android arm64-v8a and compiles the Quick Ball debug APK.
+# Builds dkaraush/tinyasr for Android (arm64-v8a + armeabi-v7a) and compiles the universal Quick Ball APK.
 #
 # Usage:
-#   ./build-android.sh                  # build APK (downloads EN + HI models inside app on first run)
-#   ./build-android.sh --bundle-models  # bundle EN + HI + VAD + tinypar into APK (~70 MiB APK, 100% offline)
+#   ./build-android.sh                  # build universal APK (downloads EN + HI models inside app on first run)
+#   ./build-android.sh --bundle-models  # bundle EN + HI + VAD + tinypar into APK (100% offline)
 #   ./build-android.sh --install        # also install APK to connected phone via adb
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,6 +13,7 @@ DEPS_DIR="${SCRIPT_DIR}/.deps"
 TINYASR_DIR="${DEPS_DIR}/tinyasr"
 THIRD_PARTY_DIR="${SCRIPT_DIR}/app/src/main/cpp/third_party/tinyasr"
 ASSETS_MODELS_DIR="${SCRIPT_DIR}/app/src/main/assets/models"
+MIN_API="24"
 
 BUNDLE_MODELS=0
 DO_INSTALL=0
@@ -46,10 +47,8 @@ if [[ -z "$ANDROID_SDK" || ! -d "$ANDROID_SDK" ]]; then
 fi
 
 NDK_DIR="${ANDROID_NDK_HOME:-}"
-if [[ -z "$NDK_DIR" ]]; then
-    if [[ -d "${ANDROID_SDK}/ndk" ]]; then
-        NDK_DIR="$(find "${ANDROID_SDK}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
-    fi
+if [[ -z "$NDK_DIR" && -d "${ANDROID_SDK}/ndk" ]]; then
+    NDK_DIR="$(find "${ANDROID_SDK}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
 fi
 if [[ -z "$NDK_DIR" || ! -d "$NDK_DIR" ]]; then
     echo "Android NDK not found under ${ANDROID_SDK}/ndk." >&2
@@ -70,7 +69,6 @@ esac
 
 NDK_BIN="${NDK_DIR}/toolchains/llvm/prebuilt/${HOST_TAG}/bin"
 if [[ ! -d "$NDK_BIN" && "$HOST_OS" == "darwin" ]]; then
-    # Fallback check for Apple Silicon NDK prebuilt folder naming
     NDK_BIN="${NDK_DIR}/toolchains/llvm/prebuilt/darwin-arm64/bin"
 fi
 if [[ ! -d "$NDK_BIN" ]]; then
@@ -89,22 +87,31 @@ else
     git -C "$TINYASR_DIR" pull --ff-only || true
 fi
 
-echo "==> Ensuring Rust target aarch64-linux-android"
-rustup target add aarch64-linux-android
+echo "==> Ensuring Rust Android targets (arm64-v8a + armeabi-v7a)"
+rustup target add aarch64-linux-android armv7-linux-androideabi
 
-echo "==> Building libtinyasr.a (arm64-v8a, release, c-api)"
-export CC_aarch64_linux_android="${NDK_BIN}/aarch64-linux-android26-clang"
+echo "==> Building libtinyasr.a for arm64-v8a (API ${MIN_API})"
+export CC_aarch64_linux_android="${NDK_BIN}/aarch64-linux-android${MIN_API}-clang"
 export AR_aarch64_linux_android="${NDK_BIN}/llvm-ar"
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_BIN}/aarch64-linux-android26-clang"
-
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_BIN}/aarch64-linux-android${MIN_API}-clang"
 (
     cd "$TINYASR_DIR"
     cargo build --release --features c-api --target aarch64-linux-android
 )
 
-echo "==> Staging libtinyasr.a and headers into Android project"
-mkdir -p "${THIRD_PARTY_DIR}/lib/arm64-v8a" "${THIRD_PARTY_DIR}/include"
+echo "==> Building libtinyasr.a for armeabi-v7a (API ${MIN_API})"
+export CC_armv7_linux_androideabi="${NDK_BIN}/armv7a-linux-androideabi${MIN_API}-clang"
+export AR_armv7_linux_androideabi="${NDK_BIN}/llvm-ar"
+export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="${NDK_BIN}/armv7a-linux-androideabi${MIN_API}-clang"
+(
+    cd "$TINYASR_DIR"
+    cargo build --release --features c-api --target armv7-linux-androideabi
+)
+
+echo "==> Staging libtinyasr.a (arm64-v8a + armeabi-v7a) and headers"
+mkdir -p "${THIRD_PARTY_DIR}/lib/arm64-v8a" "${THIRD_PARTY_DIR}/lib/armeabi-v7a" "${THIRD_PARTY_DIR}/include"
 cp -f "${TINYASR_DIR}/target/aarch64-linux-android/release/libtinyasr.a" "${THIRD_PARTY_DIR}/lib/arm64-v8a/libtinyasr.a"
+cp -f "${TINYASR_DIR}/target/armv7-linux-androideabi/release/libtinyasr.a" "${THIRD_PARTY_DIR}/lib/armeabi-v7a/libtinyasr.a"
 cp -f "${TINYASR_DIR}/include/tinyasr.h" "${THIRD_PARTY_DIR}/include/tinyasr.h"
 if [[ -f "${TINYASR_DIR}/include/tinylid.h" ]]; then
     cp -f "${TINYASR_DIR}/include/tinylid.h" "${THIRD_PARTY_DIR}/include/tinylid.h"
@@ -129,18 +136,22 @@ if [[ ! -f "${SCRIPT_DIR}/local.properties" ]]; then
     echo "sdk.dir=${ANDROID_SDK}" > "${SCRIPT_DIR}/local.properties"
 fi
 
-echo "==> Building Android debug APK"
+echo "==> Building universal Android release APK (v1+v2+v3 signed, non-debuggable)"
 if [[ -x "${SCRIPT_DIR}/gradlew" ]]; then
-    (cd "$SCRIPT_DIR" && ./gradlew assembleDebug)
+    (cd "$SCRIPT_DIR" && ./gradlew assembleRelease)
 elif command -v gradle >/dev/null 2>&1; then
-    (cd "$SCRIPT_DIR" && gradle assembleDebug)
+    (cd "$SCRIPT_DIR" && gradle assembleRelease)
 else
-    echo "Neither ./gradlew nor global 'gradle' found. Open ${SCRIPT_DIR} in Android Studio and click Run." >&2
+    echo "Neither ./gradlew nor global 'gradle' found. Open ${SCRIPT_DIR} in Android Studio and click Build." >&2
     exit 1
 fi
 
-APK_PATH="${SCRIPT_DIR}/app/build/outputs/apk/debug/app-debug.apk"
+APK_PATH="${SCRIPT_DIR}/app/build/outputs/apk/release/app-release.apk"
 echo "==> Done! APK: ${APK_PATH}"
+
+if [[ -x "${ANDROID_SDK}/build-tools/35.0.0/apksigner" ]]; then
+    "${ANDROID_SDK}/build-tools/35.0.0/apksigner" verify --verbose "$APK_PATH" || true
+fi
 
 if [[ "$DO_INSTALL" -eq 1 ]]; then
     if command -v adb >/dev/null 2>&1; then

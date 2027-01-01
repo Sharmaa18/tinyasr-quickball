@@ -28,8 +28,10 @@ add_library(tinyasr_jni SHARED tinyasr_jni.c)
 
 target_include_directories(tinyasr_jni PRIVATE "${TINYASR_INC}")
 
-# Android 15+ 16 KB page-size alignment compatibility
-target_link_options(tinyasr_jni PRIVATE "-Wl,-z,max-page-size=16384")
+# Android 15+ 16 KB page-size alignment for 64-bit ARM
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+    target_link_options(tinyasr_jni PRIVATE "-Wl,-z,max-page-size=16384")
+endif()
 
 target_link_libraries(tinyasr_jni
     tinyasr_static
