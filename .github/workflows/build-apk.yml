@@ -11,6 +11,9 @@ on:
         type: boolean
         default: true
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -19,6 +22,8 @@ jobs:
     env:
       NDK_VERSION: "27.2.12479018"
       CMAKE_VERSION: "3.22.1"
+      RELEASE_TAG: "v1.0.0"
+      APK_ASSET_NAME: "TinyASR-QuickBall-EN-HI-v1.0.0.apk"
 
     steps:
       - name: Checkout repository
@@ -60,11 +65,43 @@ jobs:
           else
             ./build-android.sh --bundle-models
           fi
+          cp -f app/build/outputs/apk/debug/app-debug.apk "${APK_ASSET_NAME}"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: TinyASR-QuickBall-EN-HI-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.APK_ASSET_NAME }}
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NOTES=$(cat <<'EOF'
+          Offline English + Hindi floating Quick Ball voice dictation APK for Android (`arm64-v8a`), powered by [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr).
+
+          **Bundled inside the APK (~69 MiB, 100% offline):**
+          - English (`en-ru-uk.tzf.gz`)
+          - Hindi (`hi-mr-ur.tzf.gz`)
+          - Silero VAD (`silero_vad.onnx.gz`)
+          - TinyPar paragraph formatter (`tinypar.tpar.gz`)
+
+          ### Install & Setup
+          1. Tap **`TinyASR-QuickBall-EN-HI-v1.0.0.apk`** below to download directly to your phone and install *(allow **Install unknown apps** if prompted)*.
+          2. Open **TinyASR Quick Ball** -> grant **Microphone** (and **Notifications** on Android 13+) -> allow **Display over other apps**.
+          3. For auto-inserting text at your cursor, enable **TinyASR Quick Ball Auto-Insert** in Accessibility.
+             *(Android 13+ tip: if greyed out, go to **Settings -> Apps -> TinyASR Quick Ball -> 3-dots -> Allow restricted settings** first.)*
+          4. Tap **Start Quick Ball**. Tap the bubble to dictate; long-press to toggle **EN / HI**.
+          EOF
+          )
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$APK_ASSET_NAME" --clobber
+            gh release edit "$RELEASE_TAG" --title "TinyASR Quick Ball v1.0.0 (English + Hindi Offline)" --notes "$NOTES"
+          else
+            gh release create "$RELEASE_TAG" "$APK_ASSET_NAME" \
+              --target "${GITHUB_SHA}" \
+              --title "TinyASR Quick Ball v1.0.0 (English + Hindi Offline)" \
+              --notes "$NOTES"
+          fi
