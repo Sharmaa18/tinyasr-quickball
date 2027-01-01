@@ -1,0 +1,9 @@
+.deps/
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+app/src/main/cpp/third_party/
+app/src/main/assets/models/

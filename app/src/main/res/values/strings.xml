@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TinyASR Quick Ball</string>
+    <string name="notification_channel_name">Quick Ball Dictation</string>
+    <string name="notification_channel_desc">Keeps the offline Quick Ball voice bubble active</string>
+    <string name="accessibility_service_label">TinyASR Quick Ball Auto-Insert</string>
+    <string name="accessibility_service_description">Inserts your offline English or Hindi voice dictation directly into the currently focused text box. TinyASR never sends audio or text off your device.</string>
+</resources>
